@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Oscilloscope Canvas</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: radial-gradient(ellipse at center, #052e16 0%, #022c22 60%, #000 100%); min-height: 100vh; }
+  @keyframes scanline { 0%{ transform: translateY(-100%);} 100%{ transform: translateY(100%);} }
+  .scanline { animation: scanline 8s linear infinite; }
+  @keyframes glow { 0%,100%{ box-shadow:0 0 20px rgba(190,242,100,0.45);} 50%{ box-shadow:0 0 40px rgba(190,242,100,0.85);} }
+  .glow { animation: glow 2s ease-in-out infinite; }
+  .crt {
+    background: #001a0d;
+    box-shadow: inset 0 0 40px rgba(132,204,22,0.25), inset 0 0 8px rgba(132,204,22,0.5);
+    position: relative;
+    overflow: hidden;
+  }
+  .crt::before {
+    content:"";
+    position:absolute; inset:0;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 3px);
+    pointer-events:none;
+  }
+  .slider { accent-color: #bef264; }
+</style>
+</head>
+<body class="text-lime-100 font-mono">
+<main class="max-w-4xl mx-auto p-4 sm:p-8">
+  <header class="mb-6">
+    <h1 class="text-3xl sm:text-4xl font-bold text-lime-300 drop-shadow">Oscilloscope Canvas</h1>
+    <p class="text-lime-200/70 text-sm mt-1">CRT 風スコープで波形を可視化（2 波合成対応）</p>
+  </header>
+
+  <section class="bg-emerald-950/70 backdrop-blur rounded-xl border border-lime-900/40 p-4 mb-4">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-2">
+      <label class="block">
+        <span class="text-xs text-lime-200">波形 A</span>
+        <select id="waveA" aria-label="波形 A" class="mt-1 w-full bg-emerald-900 text-lime-100 rounded px-2 py-1 border border-lime-900/50">
+          <option value="sine" selected>sine</option>
+          <option value="triangle">triangle</option>
+          <option value="square">square</option>
+          <option value="sawtooth">sawtooth</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-xs text-lime-200">周波数 A <span id="freqAVal">2.0</span> Hz</span>
+        <input id="freqA" type="range" min="5" max="80" value="20" class="w-full slider" aria-label="周波数 A" />
+      </label>
+      <label class="block">
+        <span class="text-xs text-lime-200">振幅 A <span id="ampAVal">0.7</span></span>
+        <input id="ampA" type="range" min="10" max="100" value="70" class="w-full slider" aria-label="振幅 A" />
+      </label>
+      <label class="flex items-end gap-2">
+        <input type="checkbox" id="enableA" aria-label="波形 A 有効" checked class="accent-lime-400" />
+        <span class="text-xs text-lime-200">A ON</span>
+      </label>
+
+      <label class="block">
+        <span class="text-xs text-lime-200">波形 B</span>
+        <select id="waveB" aria-label="波形 B" class="mt-1 w-full bg-emerald-900 text-lime-100 rounded px-2 py-1 border border-lime-900/50">
+          <option value="sine">sine</option>
+          <option value="triangle" selected>triangle</option>
+          <option value="square">square</option>
+          <option value="sawtooth">sawtooth</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-xs text-lime-200">周波数 B <span id="freqBVal">5.0</span> Hz</span>
+        <input id="freqB" type="range" min="5" max="80" value="50" class="w-full slider" aria-label="周波数 B" />
+      </label>
+      <label class="block">
+        <span class="text-xs text-lime-200">振幅 B <span id="ampBVal">0.4</span></span>
+        <input id="ampB" type="range" min="10" max="100" value="40" class="w-full slider" aria-label="振幅 B" />
+      </label>
+      <label class="flex items-end gap-2">
+        <input type="checkbox" id="enableB" aria-label="波形 B 有効" checked class="accent-lime-400" />
+        <span class="text-xs text-lime-200">B ON</span>
+      </label>
+    </div>
+    <div class="flex items-center gap-3">
+      <button id="toggleBtn" aria-label="開始 / 停止" class="bg-lime-400 hover:bg-lime-300 text-emerald-950 font-bold rounded px-4 py-2 glow">停止</button>
+      <span id="statusLabel" class="text-xs text-lime-200" aria-live="polite">動作中</span>
+      <label class="ml-auto text-xs text-lime-200 flex items-center gap-2">
+        <span>合成表示</span>
+        <input type="checkbox" id="showSum" aria-label="合成波表示" checked class="accent-lime-400" />
+      </label>
+    </div>
+  </section>
+
+  <section class="bg-emerald-950/60 backdrop-blur rounded-xl border border-lime-900/40 p-3">
+    <div class="flex justify-center">
+      <canvas id="scope" width="720" height="340" class="crt rounded-lg max-w-full h-auto" aria-label="オシロスコープ表示キャンバス"></canvas>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const LS_KEY = "oscilloscope-canvas:waveType";
+
+  const canvas = document.getElementById("scope");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+
+  const $ = id => document.getElementById(id);
+  const waveAEl = $("waveA"), freqAEl = $("freqA"), ampAEl = $("ampA"), enableAEl = $("enableA");
+  const waveBEl = $("waveB"), freqBEl = $("freqB"), ampBEl = $("ampB"), enableBEl = $("enableB");
+  const showSumEl = $("showSum");
+  const toggleBtn = $("toggleBtn");
+  const statusLabel = $("statusLabel");
+
+  const labels = {
+    freqA: $("freqAVal"), ampA: $("ampAVal"),
+    freqB: $("freqBVal"), ampB: $("ampBVal"),
+  };
+
+  function updateLabels() {
+    labels.freqA.textContent = (parseInt(freqAEl.value,10)/10).toFixed(1);
+    labels.ampA.textContent = (parseInt(ampAEl.value,10)/100).toFixed(2);
+    labels.freqB.textContent = (parseInt(freqBEl.value,10)/10).toFixed(1);
+    labels.ampB.textContent = (parseInt(ampBEl.value,10)/100).toFixed(2);
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        waveA: waveAEl.value, freqA: freqAEl.value, ampA: ampAEl.value, enableA: enableAEl.checked,
+        waveB: waveBEl.value, freqB: freqBEl.value, ampB: ampBEl.value, enableB: enableBEl.checked,
+        showSum: showSumEl.checked,
+      }));
+    } catch(_) {}
+  }
+  function load() {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      if (s.waveA) waveAEl.value = s.waveA;
+      if (s.freqA) freqAEl.value = s.freqA;
+      if (s.ampA) ampAEl.value = s.ampA;
+      if (typeof s.enableA === "boolean") enableAEl.checked = s.enableA;
+      if (s.waveB) waveBEl.value = s.waveB;
+      if (s.freqB) freqBEl.value = s.freqB;
+      if (s.ampB) ampBEl.value = s.ampB;
+      if (typeof s.enableB === "boolean") enableBEl.checked = s.enableB;
+      if (typeof s.showSum === "boolean") showSumEl.checked = s.showSum;
+    } catch(_) {}
+  }
+
+  function waveAt(type, t) {
+    const x = t - Math.floor(t); // [0,1)
+    if (type === "sine") return Math.sin(t * Math.PI * 2);
+    if (type === "triangle") {
+      return x < 0.5 ? (x * 4 - 1) : (3 - x * 4);
+    }
+    if (type === "square") return x < 0.5 ? 1 : -1;
+    if (type === "sawtooth") return x * 2 - 1;
+    return 0;
+  }
+
+  function drawGrid() {
+    ctx.fillStyle = "#001a0d";
+    ctx.fillRect(0,0,W,H);
+    ctx.strokeStyle = "rgba(132,204,22,0.18)";
+    ctx.lineWidth = 1;
+    // 縦線
+    for (let x = 0; x <= W; x += W/12) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    // 横線
+    for (let y = 0; y <= H; y += H/8) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+    // 中心
+    ctx.strokeStyle = "rgba(190,242,100,0.4)";
+    ctx.beginPath(); ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(W/2, H); ctx.stroke();
+  }
+
+  function drawWave(getY, color, alpha, lineWidth) {
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = lineWidth;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    for (let px = 0; px < W; px++) {
+      const y = getY(px);
+      if (px === 0) ctx.moveTo(px, y);
+      else ctx.lineTo(px, y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  let running = true;
+  let rafId = null;
+  let phaseOffset = 0;
+
+  function render() {
+    drawGrid();
+    const fA = parseInt(freqAEl.value,10) / 10;
+    const fB = parseInt(freqBEl.value,10) / 10;
+    const aA = parseInt(ampAEl.value,10) / 100;
+    const aB = parseInt(ampBEl.value,10) / 100;
+    const tA = waveAEl.value, tB = waveBEl.value;
+    const enA = enableAEl.checked, enB = enableBEl.checked;
+
+    const cycleScale = 1 / W * 4; // 画面幅で複数周期表示
+
+    // A 単独 (薄)
+    if (enA) {
+      drawWave(px => {
+        const t = (px * cycleScale) * fA + phaseOffset;
+        const v = waveAt(tA, t) * aA;
+        return H/2 - v * H * 0.4;
+      }, "#86efac", 0.55, 1.5);
+    }
+    // B 単独 (薄)
+    if (enB) {
+      drawWave(px => {
+        const t = (px * cycleScale) * fB + phaseOffset * 0.7;
+        const v = waveAt(tB, t) * aB;
+        return H/2 - v * H * 0.4;
+      }, "#fde68a", 0.55, 1.5);
+    }
+    // 合成
+    if (showSumEl.checked && (enA || enB)) {
+      drawWave(px => {
+        const vA = enA ? waveAt(tA, (px * cycleScale) * fA + phaseOffset) * aA : 0;
+        const vB = enB ? waveAt(tB, (px * cycleScale) * fB + phaseOffset * 0.7) * aB : 0;
+        const v = (vA + vB) / Math.max(1, ((enA?1:0)+(enB?1:0)));
+        return H/2 - v * H * 0.45;
+      }, "#bef264", 1, 2.2);
+    }
+
+    // 表示
+    ctx.fillStyle = "rgba(190,242,100,0.6)";
+    ctx.font = "12px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("CH1 A: " + tA + " " + fA.toFixed(1) + "Hz  amp " + aA.toFixed(2), 8, 16);
+    ctx.fillText("CH2 B: " + tB + " " + fB.toFixed(1) + "Hz  amp " + aB.toFixed(2), 8, 32);
+  }
+
+  function tick() {
+    phaseOffset += 0.015;
+    render();
+    if (running) rafId = requestAnimationFrame(tick);
+  }
+
+  toggleBtn.addEventListener("click", () => {
+    running = !running;
+    if (running) {
+      toggleBtn.textContent = "停止";
+      statusLabel.textContent = "動作中";
+      tick();
+    } else {
+      toggleBtn.textContent = "開始";
+      statusLabel.textContent = "一時停止";
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  });
+
+  [waveAEl, freqAEl, ampAEl, enableAEl, waveBEl, freqBEl, ampBEl, enableBEl, showSumEl].forEach(el => {
+    el.addEventListener("input", () => { updateLabels(); save(); if (!running) render(); });
+    el.addEventListener("change", () => { updateLabels(); save(); if (!running) render(); });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === " " || e.code === "Space") {
+      if (document.activeElement && /^(SELECT|INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+      e.preventDefault();
+      toggleBtn.click();
+    }
+  });
+
+  load();
+  updateLabels();
+  tick();
+})();
+</script>
+</body>
+</html>
